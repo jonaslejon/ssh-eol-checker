@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 """
-Nmap SSH Banner EOL Checker using endoflife.date API (only Debian and Ubuntu fow now)
+Nmap SSH Banner EOL Checker using endoflife.date API (only Debian and Ubuntu for now)
 
 Description:
 This script parses an Nmap XML output file (-oX) to identify hosts running
@@ -25,7 +25,7 @@ Dependencies:
 - The 'colorama' library: Install using 'pip install colorama'
 
 Usage:
-   python eol-check3.py <path_to_nmap_output.xml>
+   python eol-check.py <path_to_nmap_output.xml>
 
 Example Nmap Scan Command:
    # Scan common SSH ports or all ports, ensure -sV for version detection
@@ -39,7 +39,6 @@ import xml.etree.ElementTree as ET
 import re
 from datetime import datetime
 import sys
-import time # Kept for potential future use (e.g., API delay)
 
 # Attempt to import required libraries and provide helpful errors
 try:
@@ -141,9 +140,11 @@ def guess_ubuntu_version(package):
     if package.startswith('3ubuntu0') or package.startswith('3ubuntu13'): return '22.04' # Jammy
     # Combined check for Focal - covers patterns like 4ubuntu0.X and 1ubuntuX
     if package.startswith('4ubuntu0.') or ('-1ubuntu' in package and not package.startswith('3ubuntu')): return '20.04' # Focal
-    # Check for Bionic (might overlap with Focal's 4ubuntu0.*, hence order) - less likely now
-    # if package.startswith('4ubuntu0.'): return '18.04' # Bionic - Revisit if needed
-    if package.startswith('4ubuntu2') or '+esm' in package: return '16.04' # Xenial
+    # Check for Bionic - specific patterns
+    if package.startswith('5ubuntu0.') or package.startswith('7ubuntu0.'): return '18.04' # Bionic
+    # Check for Xenial (not ESM)
+    if package.startswith('4ubuntu2'): return '16.04' # Xenial
+    # Check for Trusty
     if package.startswith('2ubuntu2'): return '14.04' # Trusty
     return None
 
@@ -153,6 +154,8 @@ def guess_debian_version(package):
     if 'deb11' in package: return '11' # Bullseye
     if 'deb10' in package: return '10' # Buster
     if 'deb9' in package: return '9'  # Stretch
+    if 'deb8' in package: return '8'  # Jessie
+    if 'deb7' in package: return '7'  # Wheezy
     return None
 
 
@@ -180,6 +183,14 @@ def parse_nmap_ssh_banner(xml_file):
         ip_elem = host.find('./address[@addrtype="ipv4"]') # Prefer IPv4
         if ip_elem is None: ip_elem = host.find('./address[@addrtype="ipv6"]') # Fallback to IPv6
         ip = ip_elem.get('addr') if ip_elem is not None else "Unknown IP"
+
+        # Try to find hostname for the host
+        hostname = None
+        hostname_elem = host.find('./hostnames/hostname[@type="user"]')
+        if hostname_elem is None:
+            hostname_elem = host.find('./hostnames/hostname[@type="PTR"]')
+        if hostname_elem is not None:
+            hostname = hostname_elem.get('name')
 
         # Iterate through all ports found anywhere under the current host
         for port in host.findall('.//port'):
@@ -256,24 +267,39 @@ def parse_nmap_ssh_banner(xml_file):
                     elif 'Debian' in banner: distro = 'Debian' # Can't guess version here
 
                 # --- EOL Check and Output ---
-                ip_port_str = f"{ip}:{port_id}" # Combine IP and Port for output line
+                # Format host identifier (IP:port or hostname)
+                if hostname:
+                    host_str = f"{hostname} ({ip}:{port_id})"
+                else:
+                    host_str = f"{ip}:{port_id}"
 
                 if distro and release_version:
                     # Call API check (uses cache)
                     is_eol = check_eol_api(distro, release_version)
                     # Determine status string and color
-                    if is_eol is True: status = f"{Fore.RED}EOL"
-                    elif is_eol is False: status = f"{Fore.GREEN}Supported"
-                    else: status = f"{Fore.YELLOW}EOL Unknown" # API check failed or inconclusive
-                    # Format ESM note only if ESM was detected
-                    esm_note = f" {Fore.MAGENTA}(ESM detected){Style.RESET_ALL}" if esm else ""
-                    # Print formatted output line
-                    print(f"{Fore.CYAN}{ip_port_str:<21}{Style.RESET_ALL} - {Style.BRIGHT}{distro} {release_version}{Style.RESET_ALL}{esm_note:<16} - {status:<18} - {Fore.WHITE}{banner}{Style.RESET_ALL}")
+                    if is_eol is True:
+                        status_text = "EOL"
+                        status_color = Fore.RED
+                    elif is_eol is False:
+                        status_text = "Supported"
+                        status_color = Fore.GREEN
+                    else:
+                        status_text = "EOL Unknown"
+                        status_color = Fore.YELLOW
+
+                    # Format OS/version field with proper padding
+                    os_version_text = f"{distro} {release_version}"
+                    esm_suffix = " (ESM)" if esm else ""
+                    os_version_padded = f"{os_version_text}{esm_suffix:<20}"
+
+                    # Print formatted output line with proper alignment
+                    print(f"{Fore.CYAN}{host_str:<45}{Style.RESET_ALL} - {Style.BRIGHT}{os_version_padded}{Style.RESET_ALL} - {status_color}{status_text:<15}{Style.RESET_ALL} - {Fore.WHITE}{banner}{Style.RESET_ALL}")
                 else:
                     # Handle cases where OS/version couldn't be reliably determined
                     distro_guess_note = f" ({distro} guessed)" if distro else ""
-                    # Ensure consistent alignment using padding
-                    print(f"{Fore.CYAN}{ip_port_str:<21}{Style.RESET_ALL} - {Fore.YELLOW}OS/Version Unknown{distro_guess_note}{Style.RESET_ALL:<16} - {Fore.YELLOW}EOL Unknown{Style.RESET_ALL:<18} - {Fore.WHITE}{banner}{Style.RESET_ALL}")
+                    os_unknown_text = f"OS/Version Unknown{distro_guess_note}"
+                    # Print with consistent alignment
+                    print(f"{Fore.CYAN}{host_str:<45}{Style.RESET_ALL} - {Fore.YELLOW}{os_unknown_text:<20}{Style.RESET_ALL} - {Fore.YELLOW}{'EOL Unknown':<15}{Style.RESET_ALL} - {Fore.WHITE}{banner}{Style.RESET_ALL}")
 
             # End of processing for 'ssh' service
         # End of port loop for a host
