@@ -56,6 +56,7 @@ except ImportError:
     print("Error: The 'colorama' library is required but not found.", file=sys.stderr)
     print("Please install it using: pip install colorama", file=sys.stderr)
     # Define dummy Fore/Style objects if colorama is missing to avoid NameErrors
+    # pylint: disable=too-few-public-methods
     class DummyColor:
         """Dummy color class for when colorama is not available."""
         def __getattr__(self, name):
@@ -177,20 +178,26 @@ def guess_ubuntu_version(package):
         Ubuntu version string (e.g., '22.04') or None if unknown
     """
     # NOTE: Order matters! Check for newer versions first.
-    if package.startswith('3ubuntu13.1'):
-        return '24.04'  # Noble
-    if package.startswith('3ubuntu0') or package.startswith('3ubuntu13'):
-        return '22.04'  # Jammy
-    if package.startswith('4ubuntu0.') or (
-        '-1ubuntu' in package and not package.startswith('3ubuntu')
-    ):
-        return '20.04'  # Focal
-    if package.startswith('5ubuntu0.') or package.startswith('7ubuntu0.'):
-        return '18.04'  # Bionic
-    if package.startswith('4ubuntu2'):
-        return '16.04'  # Xenial
-    if package.startswith('2ubuntu2'):
-        return '14.04'  # Trusty
+    # Mapping of package patterns to Ubuntu versions
+    version_map = [
+        ('3ubuntu13.1', '24.04'),  # Noble
+        ('3ubuntu0', '22.04'),      # Jammy
+        ('3ubuntu13', '22.04'),     # Jammy
+        ('4ubuntu0.', '20.04'),     # Focal
+        ('5ubuntu0.', '18.04'),     # Bionic
+        ('7ubuntu0.', '18.04'),     # Bionic
+        ('4ubuntu2', '16.04'),      # Xenial
+        ('2ubuntu2', '14.04'),      # Trusty
+    ]
+
+    for pattern, version in version_map:
+        if package.startswith(pattern):
+            return version
+
+    # Special case for Focal with -1ubuntu pattern
+    if '-1ubuntu' in package and not package.startswith('3ubuntu'):
+        return '20.04'
+
     return None
 
 
@@ -204,18 +211,20 @@ def guess_debian_version(package):
     Returns:
         Debian version string (e.g., '11') or None if unknown
     """
-    if 'deb12' in package:
-        return '12'  # Bookworm
-    if 'deb11' in package:
-        return '11'  # Bullseye
-    if 'deb10' in package:
-        return '10'  # Buster
-    if 'deb9' in package:
-        return '9'   # Stretch
-    if 'deb8' in package:
-        return '8'   # Jessie
-    if 'deb7' in package:
-        return '7'   # Wheezy
+    # Mapping of package patterns to Debian versions
+    version_map = {
+        'deb12': '12',  # Bookworm
+        'deb11': '11',  # Bullseye
+        'deb10': '10',  # Buster
+        'deb9': '9',    # Stretch
+        'deb8': '8',    # Jessie
+        'deb7': '7',    # Wheezy
+    }
+
+    for pattern, version in version_map.items():
+        if pattern in package:
+            return version
+
     return None
 
 
@@ -291,8 +300,16 @@ def _detect_os_version(banner, version_str, ostype):
     return distro, release_version, esm
 
 
-def _format_output(host_str, distro, release_version, esm, banner, is_eol):
-    """Format and print output line."""
+def _format_output(host_str, os_info, banner):
+    """
+    Format and print output line.
+
+    Args:
+        host_str: Formatted host string (IP:port or hostname)
+        os_info: Dictionary with keys: distro, version, esm, is_eol
+        banner: SSH banner string
+    """
+    is_eol = os_info['is_eol']
     if is_eol is True:
         status_text = "EOL"
         status_color = Fore.RED
@@ -303,8 +320,8 @@ def _format_output(host_str, distro, release_version, esm, banner, is_eol):
         status_text = "EOL Unknown"
         status_color = Fore.YELLOW
 
-    os_version_text = f"{distro} {release_version}"
-    esm_suffix = " (ESM)" if esm else ""
+    os_version_text = f"{os_info['distro']} {os_info['version']}"
+    esm_suffix = " (ESM)" if os_info['esm'] else ""
     os_version_padded = f"{os_version_text}{esm_suffix:<20}"
 
     output = (
@@ -345,7 +362,13 @@ def _process_ssh_service(service_elem, port, ip_addr, hostname):
 
     if distro and release_version:
         is_eol = check_eol_api(distro, release_version)
-        _format_output(host_str, distro, release_version, esm, banner, is_eol)
+        os_info = {
+            'distro': distro,
+            'version': release_version,
+            'esm': esm,
+            'is_eol': is_eol
+        }
+        _format_output(host_str, os_info, banner)
     else:
         _format_unknown_output(host_str, distro, banner)
 
