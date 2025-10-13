@@ -61,7 +61,7 @@ nmap -sV -p- --open -oX nmap_scan.xml <target_ips>
 ### 2. Run the EOL Checker
 
 ```bash
-python eol-check.py nmap_scan.xml
+python eol_check.py nmap_scan.xml
 ```
 
 ## Example Output
