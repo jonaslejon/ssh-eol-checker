@@ -19,6 +19,9 @@ an SSH service, regardless of the port it runs on. For each detected SSH service
    (Supported, EOL, or Unknown/Error). Results from the endoflife.date API
    are cached in memory per script run to avoid redundant lookups.
 
+Project Repository:
+https://github.com/jonaslejon/ssh-eol-checker
+
 Dependencies:
 - Python 3 (Tested on 3.6+)
 - The 'requests' library: Install using 'pip install requests'
@@ -26,6 +29,7 @@ Dependencies:
 
 Usage:
    python eol_check.py <path_to_nmap_output.xml>
+   python eol_check.py --version
 
 Example Nmap Scan Command:
    # Scan common SSH ports or all ports, ensure -sV for version detection
@@ -35,6 +39,7 @@ Example Nmap Scan Command:
 """
 
 __version__ = "2.0.0"
+__repo_url__ = "https://github.com/jonaslejon/ssh-eol-checker"
 
 import argparse
 import sys
@@ -93,7 +98,7 @@ def check_eol_api(product, cycle):
         return _eol_cache[cache_key]
 
     api_url = f"https://endoflife.date/api/{product_api_name}/{cycle}.json"
-    headers = {'User-Agent': f'NmapEOLCheckScript/{__version__}'}
+    headers = {'User-Agent': f'NmapEOLCheckScript/{__version__} ({__repo_url__})'}
     today = datetime.today().date()
     api_result = None  # Default result if API call fails
 
