@@ -44,8 +44,11 @@ __repo_url__ = "https://github.com/jonaslejon/ssh-eol-checker"
 import argparse
 import sys
 import re
+import os
+import json
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 # Attempt to import required libraries and provide helpful errors
 try:
@@ -73,14 +76,134 @@ except ImportError:
     print("Warning: colorama not found, output will not be colored.", file=sys.stderr)
 
 # --- Caching Implementation ---
-# Global dictionary to store API results within a single script run.
+# In-memory cache for current script run
 _eol_cache = {}
+
+# Cache configuration
+CACHE_EXPIRY_DAYS = 7  # Cache entries expire after 7 days
+CACHE_FILENAME = "eol_cache.json"
 # --- End Caching Implementation ---
+
+
+def _get_cache_directory():
+    """
+    Attempt to find a suitable cache directory, trying multiple locations.
+
+    Returns:
+        Path object or None if no suitable directory found
+    """
+    # Try multiple cache locations in order of preference
+    cache_dirs = []
+
+    # 1. XDG_CACHE_HOME (Linux/Unix standard)
+    if os.environ.get('XDG_CACHE_HOME'):
+        cache_dirs.append(Path(os.environ['XDG_CACHE_HOME']) / 'ssh-eol-checker')
+
+    # 2. ~/.cache (Linux/Unix fallback)
+    cache_dirs.append(Path.home() / '.cache' / 'ssh-eol-checker')
+
+    # 3. ~/Library/Caches (macOS)
+    cache_dirs.append(Path.home() / 'Library' / 'Caches' / 'ssh-eol-checker')
+
+    # 4. %LOCALAPPDATA% (Windows)
+    if os.environ.get('LOCALAPPDATA'):
+        cache_dirs.append(Path(os.environ['LOCALAPPDATA']) / 'ssh-eol-checker')
+
+    # 5. ~/.ssh-eol-checker (fallback for all platforms)
+    cache_dirs.append(Path.home() / '.ssh-eol-checker')
+
+    # 6. Current directory as last resort
+    cache_dirs.append(Path.cwd() / '.ssh-eol-checker')
+
+    for cache_dir in cache_dirs:
+        try:
+            # Try to create directory if it doesn't exist
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            # Test if we can write to it
+            test_file = cache_dir / '.test_write'
+            test_file.touch()
+            test_file.unlink()
+            return cache_dir
+        except (OSError, PermissionError):
+            continue
+
+    return None
+
+
+def _load_persistent_cache():
+    """
+    Load cache from disk.
+
+    Returns:
+        Dictionary of cached data or empty dict if cache doesn't exist/can't be read
+    """
+    cache_dir = _get_cache_directory()
+    if not cache_dir:
+        return {}
+
+    cache_file = cache_dir / CACHE_FILENAME
+
+    try:
+        if cache_file.exists():
+            with open(cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                # Validate structure
+                if not isinstance(data, dict):
+                    return {}
+                return data
+    except (OSError, json.JSONDecodeError, PermissionError) as e:
+        # Silently fail - cache is optional
+        # Could log to stderr in verbose mode
+        pass
+
+    return {}
+
+
+def _save_persistent_cache(cache_data):
+    """
+    Save cache to disk.
+
+    Args:
+        cache_data: Dictionary of cache entries to save
+    """
+    cache_dir = _get_cache_directory()
+    if not cache_dir:
+        return  # Can't save cache, continue without it
+
+    cache_file = cache_dir / CACHE_FILENAME
+
+    try:
+        with open(cache_file, 'w', encoding='utf-8') as f:
+            json.dump(cache_data, f, indent=2)
+    except (OSError, PermissionError) as e:
+        # Silently fail - cache is optional
+        pass
+
+
+def _is_cache_entry_valid(entry):
+    """
+    Check if a cache entry is still valid (not expired).
+
+    Args:
+        entry: Cache entry dictionary with 'timestamp' key
+
+    Returns:
+        True if entry is valid, False if expired or invalid
+    """
+    if not isinstance(entry, dict) or 'timestamp' not in entry:
+        return False
+
+    try:
+        cached_time = datetime.fromisoformat(entry['timestamp'])
+        age = datetime.now() - cached_time
+        return age < timedelta(days=CACHE_EXPIRY_DAYS)
+    except (ValueError, TypeError):
+        return False
 
 
 def check_eol_api(product, cycle):
     """
-    Check EOL status using the endoflife.date API, with in-memory caching.
+    Check EOL status using the endoflife.date API, with persistent caching.
 
     Args:
         product: The product name (e.g., 'Ubuntu', 'Debian')
@@ -93,9 +216,21 @@ def check_eol_api(product, cycle):
     if product_api_name not in ['ubuntu', 'debian']:
         return None  # Only query for supported products
 
-    cache_key = (product_api_name, cycle)
+    cache_key = f"{product_api_name}:{cycle}"
+
+    # Check in-memory cache first (fastest)
     if cache_key in _eol_cache:
         return _eol_cache[cache_key]
+
+    # Check persistent cache (disk)
+    persistent_cache = _load_persistent_cache()
+    if cache_key in persistent_cache:
+        entry = persistent_cache[cache_key]
+        if _is_cache_entry_valid(entry):
+            result = entry.get('result')
+            _eol_cache[cache_key] = result  # Store in memory cache too
+            return result
+        # Entry expired, will fetch fresh data
 
     api_url = f"https://endoflife.date/api/{product_api_name}/{cycle}.json"
     headers = {'User-Agent': f'NmapEOLCheckScript/{__version__} ({__repo_url__})'}
@@ -155,7 +290,20 @@ def check_eol_api(product, cycle):
         print(error_msg, file=sys.stderr)
         api_result = None
 
+    # Store in memory cache
     _eol_cache[cache_key] = api_result
+
+    # Store in persistent cache with timestamp
+    try:
+        persistent_cache[cache_key] = {
+            'result': api_result,
+            'timestamp': datetime.now().isoformat()
+        }
+        _save_persistent_cache(persistent_cache)
+    except Exception:  # pylint: disable=broad-exception-caught
+        # If cache save fails, continue without it - caching is optional
+        pass
+
     return api_result
 
 
