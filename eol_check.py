@@ -504,6 +504,40 @@ def _detect_os_version(banner, version_str, ostype):
     return distro, release_version, esm
 
 
+def _build_eol_details(eol_info, is_eol):
+    """Build EOL details string for display."""
+    if not eol_info or is_eol is not True:
+        return ""
+
+    eol_date = eol_info.get('eol_date')
+    days_since = eol_info.get('days_since_eol')
+
+    if not eol_date or days_since is None:
+        return ""
+
+    years = days_since // 365
+    remaining_days = days_since % 365
+    months = remaining_days // 30
+
+    if years > 0:
+        time_str = f"{years}y {months}m" if months > 0 else f"{years}y"
+    elif months > 0:
+        time_str = f"{months}m"
+    else:
+        time_str = f"{days_since}d"
+
+    return f" (EOL: {eol_date}, {time_str} ago)"
+
+
+def _get_status_info(is_eol):
+    """Get status text and color based on EOL status."""
+    if is_eol is True:
+        return "EOL", Fore.RED
+    if is_eol is False:
+        return "Supported", Fore.GREEN
+    return "EOL Unknown", Fore.YELLOW
+
+
 def _format_output(host_str, os_info, banner):
     """
     Format and print output line.
@@ -516,40 +550,13 @@ def _format_output(host_str, os_info, banner):
     eol_info = os_info.get('eol_info', {})
     is_eol = eol_info.get('is_eol') if eol_info else os_info.get('is_eol')
 
-    # Determine status and color
-    if is_eol is True:
-        status_text = "EOL"
-        status_color = Fore.RED
-    elif is_eol is False:
-        status_text = "Supported"
-        status_color = Fore.GREEN
-    else:
-        status_text = "EOL Unknown"
-        status_color = Fore.YELLOW
+    status_text, status_color = _get_status_info(is_eol)
 
     os_version_text = f"{os_info['distro']} {os_info['version']}"
     esm_suffix = " (ESM)" if os_info['esm'] else ""
     os_version_padded = f"{os_version_text}{esm_suffix:<20}"
 
-    # Build EOL details if available
-    eol_details = ""
-    if eol_info and is_eol is True:
-        eol_date = eol_info.get('eol_date')
-        days_since = eol_info.get('days_since_eol')
-
-        if eol_date and days_since is not None:
-            years = days_since // 365
-            remaining_days = days_since % 365
-            months = remaining_days // 30
-
-            if years > 0:
-                time_str = f"{years}y {months}m" if months > 0 else f"{years}y"
-            elif months > 0:
-                time_str = f"{months}m"
-            else:
-                time_str = f"{days_since}d"
-
-            eol_details = f" (EOL: {eol_date}, {time_str} ago)"
+    eol_details = _build_eol_details(eol_info, is_eol)
 
     output = (
         f"{Fore.CYAN}{host_str:<45}{Style.RESET_ALL} - "
