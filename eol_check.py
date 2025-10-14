@@ -224,8 +224,10 @@ def _process_api_response(response, product, cycle, api_url):
         Dictionary with keys: is_eol (bool/None), eol_date (str/None),
         days_since_eol (int/None)
     """
+    empty_result = {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
+
     if response.status_code == 404:
-        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
+        return empty_result
 
     if response.status_code != 200:
         warning_msg = (
@@ -233,14 +235,14 @@ def _process_api_response(response, product, cycle, api_url):
             f"(Status: {response.status_code}). URL: {api_url}{Style.RESET_ALL}"
         )
         print(warning_msg, file=sys.stderr)
-        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
+        return empty_result
 
     data = response.json()
     eol_data = data.get('eol')
     today = datetime.today().date()
 
     if eol_data is None:
-        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
+        return empty_result
 
     if isinstance(eol_data, bool) and eol_data is False:
         return {'is_eol': False, 'eol_date': None, 'days_since_eol': None}
@@ -254,7 +256,7 @@ def _process_api_response(response, product, cycle, api_url):
         f"URL: {api_url}{Style.RESET_ALL}"
     )
     print(warning_msg, file=sys.stderr)
-    return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
+    return empty_result
 
 
 def _fetch_from_api(product_api_name, cycle):
