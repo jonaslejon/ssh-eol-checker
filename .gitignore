@@ -67,8 +67,8 @@ venv.bak/
 .DS_Store
 
 # Nmap output files (optional - uncomment if you want to ignore scan results)
-# *.xml
-# nmap_*.xml
+*.xml
+nmap_*.xml
 
 # Project specific
 *.log
