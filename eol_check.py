@@ -151,7 +151,7 @@ def _load_persistent_cache():
                 if not isinstance(data, dict):
                     return {}
                 return data
-    except (OSError, json.JSONDecodeError, PermissionError) as e:
+    except (OSError, json.JSONDecodeError, PermissionError):
         # Silently fail - cache is optional
         # Could log to stderr in verbose mode
         pass
@@ -175,7 +175,7 @@ def _save_persistent_cache(cache_data):
     try:
         with open(cache_file, 'w', encoding='utf-8') as f:
             json.dump(cache_data, f, indent=2)
-    except (OSError, PermissionError) as e:
+    except (OSError, PermissionError):
         # Silently fail - cache is optional
         pass
 
@@ -201,6 +201,99 @@ def _is_cache_entry_valid(entry):
         return False
 
 
+def _check_memory_cache(cache_key):
+    """Check in-memory cache for result."""
+    return _eol_cache.get(cache_key)
+
+
+def _check_persistent_cache(cache_key):
+    """Check persistent cache for valid result."""
+    persistent_cache = _load_persistent_cache()
+    if cache_key in persistent_cache:
+        entry = persistent_cache[cache_key]
+        if _is_cache_entry_valid(entry):
+            return entry.get('result'), persistent_cache
+    return None, persistent_cache
+
+
+def _process_api_response(response, product, cycle, api_url):
+    """Process API response and extract EOL data."""
+    if response.status_code == 404:
+        return None
+
+    if response.status_code != 200:
+        warning_msg = (
+            f"{Fore.YELLOW}Warning: API request failed for {product} {cycle} "
+            f"(Status: {response.status_code}). URL: {api_url}{Style.RESET_ALL}"
+        )
+        print(warning_msg, file=sys.stderr)
+        return None
+
+    data = response.json()
+    eol_data = data.get('eol')
+    today = datetime.today().date()
+
+    if eol_data is None:
+        return None
+    if isinstance(eol_data, bool) and eol_data is False:
+        return False
+    if isinstance(eol_data, str):
+        return _parse_eol_date(eol_data, today, product, cycle, api_url)
+
+    warning_msg = (
+        f"{Fore.YELLOW}Warning: Unexpected EOL data format "
+        f"'{eol_data}' for {product} {cycle}. "
+        f"URL: {api_url}{Style.RESET_ALL}"
+    )
+    print(warning_msg, file=sys.stderr)
+    return None
+
+
+def _fetch_from_api(product_api_name, cycle):
+    """Fetch EOL data from API."""
+    api_url = f"https://endoflife.date/api/{product_api_name}/{cycle}.json"
+    headers = {'User-Agent': f'NmapEOLCheckScript/{__version__} ({__repo_url__})'}
+
+    try:
+        response = requests.get(api_url, timeout=15, headers=headers)
+        return _process_api_response(response, product_api_name, cycle, api_url)
+    except requests.exceptions.Timeout:
+        error_msg = (
+            f"{Fore.RED}Error: Timeout contacting EOL API for "
+            f"{product_api_name} {cycle} ({api_url}){Style.RESET_ALL}"
+        )
+        print(error_msg, file=sys.stderr)
+        return None
+    except requests.exceptions.RequestException as exc:
+        error_msg = (
+            f"{Fore.RED}Error: Network error contacting EOL API for "
+            f"{product_api_name} {cycle}: {exc}{Style.RESET_ALL}"
+        )
+        print(error_msg, file=sys.stderr)
+        return None
+    except ValueError as exc:
+        error_msg = (
+            f"{Fore.RED}Error: JSON parsing error during EOL check for "
+            f"{product_api_name} {cycle}: {exc}{Style.RESET_ALL}"
+        )
+        print(error_msg, file=sys.stderr)
+        return None
+
+
+def _store_in_caches(cache_key, api_result, persistent_cache):
+    """Store result in both memory and persistent caches."""
+    _eol_cache[cache_key] = api_result
+
+    try:
+        persistent_cache[cache_key] = {
+            'result': api_result,
+            'timestamp': datetime.now().isoformat()
+        }
+        _save_persistent_cache(persistent_cache)
+    except Exception:  # pylint: disable=broad-exception-caught
+        pass
+
+
 def check_eol_api(product, cycle):
     """
     Check EOL status using the endoflife.date API, with persistent caching.
@@ -214,95 +307,26 @@ def check_eol_api(product, cycle):
     """
     product_api_name = product.lower()
     if product_api_name not in ['ubuntu', 'debian']:
-        return None  # Only query for supported products
+        return None
 
     cache_key = f"{product_api_name}:{cycle}"
 
-    # Check in-memory cache first (fastest)
-    if cache_key in _eol_cache:
-        return _eol_cache[cache_key]
+    # Check memory cache
+    result = _check_memory_cache(cache_key)
+    if result is not None:
+        return result
 
-    # Check persistent cache (disk)
-    persistent_cache = _load_persistent_cache()
-    if cache_key in persistent_cache:
-        entry = persistent_cache[cache_key]
-        if _is_cache_entry_valid(entry):
-            result = entry.get('result')
-            _eol_cache[cache_key] = result  # Store in memory cache too
-            return result
-        # Entry expired, will fetch fresh data
+    # Check persistent cache
+    result, persistent_cache = _check_persistent_cache(cache_key)
+    if result is not None:
+        _eol_cache[cache_key] = result
+        return result
 
-    api_url = f"https://endoflife.date/api/{product_api_name}/{cycle}.json"
-    headers = {'User-Agent': f'NmapEOLCheckScript/{__version__} ({__repo_url__})'}
-    today = datetime.today().date()
-    api_result = None  # Default result if API call fails
+    # Fetch from API
+    api_result = _fetch_from_api(product_api_name, cycle)
 
-    try:
-        response = requests.get(api_url, timeout=15, headers=headers)
-
-        if response.status_code == 404:
-            api_result = None
-        elif response.status_code != 200:
-            warning_msg = (
-                f"{Fore.YELLOW}Warning: API request failed for {product} {cycle} "
-                f"(Status: {response.status_code}). URL: {api_url}{Style.RESET_ALL}"
-            )
-            print(warning_msg, file=sys.stderr)
-            api_result = None
-        else:
-            data = response.json()
-            eol_data = data.get('eol')
-
-            if eol_data is None:
-                api_result = None
-            elif isinstance(eol_data, bool) and eol_data is False:
-                api_result = False
-            elif isinstance(eol_data, str):
-                api_result = _parse_eol_date(eol_data, today, product, cycle, api_url)
-            else:
-                warning_msg = (
-                    f"{Fore.YELLOW}Warning: Unexpected EOL data format "
-                    f"'{eol_data}' for {product} {cycle}. "
-                    f"URL: {api_url}{Style.RESET_ALL}"
-                )
-                print(warning_msg, file=sys.stderr)
-                api_result = None
-
-    except requests.exceptions.Timeout:
-        error_msg = (
-            f"{Fore.RED}Error: Timeout contacting EOL API for "
-            f"{product} {cycle} ({api_url}){Style.RESET_ALL}"
-        )
-        print(error_msg, file=sys.stderr)
-        api_result = None
-    except requests.exceptions.RequestException as exc:
-        error_msg = (
-            f"{Fore.RED}Error: Network error contacting EOL API for "
-            f"{product} {cycle}: {exc}{Style.RESET_ALL}"
-        )
-        print(error_msg, file=sys.stderr)
-        api_result = None
-    except ValueError as exc:
-        error_msg = (
-            f"{Fore.RED}Error: JSON parsing error during EOL check for "
-            f"{product} {cycle}: {exc}{Style.RESET_ALL}"
-        )
-        print(error_msg, file=sys.stderr)
-        api_result = None
-
-    # Store in memory cache
-    _eol_cache[cache_key] = api_result
-
-    # Store in persistent cache with timestamp
-    try:
-        persistent_cache[cache_key] = {
-            'result': api_result,
-            'timestamp': datetime.now().isoformat()
-        }
-        _save_persistent_cache(persistent_cache)
-    except Exception:  # pylint: disable=broad-exception-caught
-        # If cache save fails, continue without it - caching is optional
-        pass
+    # Store in caches
+    _store_in_caches(cache_key, api_result, persistent_cache)
 
     return api_result
 
