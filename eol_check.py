@@ -34,6 +34,8 @@ Example Nmap Scan Command:
    # nmap -sV -p- --open -oX nmap_scan.xml <target_ips>
 """
 
+__version__ = "2.0.0"
+
 import argparse
 import sys
 import re
@@ -91,7 +93,7 @@ def check_eol_api(product, cycle):
         return _eol_cache[cache_key]
 
     api_url = f"https://endoflife.date/api/{product_api_name}/{cycle}.json"
-    headers = {'User-Agent': 'NmapEOLCheckScript/2.0'}
+    headers = {'User-Agent': f'NmapEOLCheckScript/{__version__}'}
     today = datetime.today().date()
     api_result = None  # Default result if API call fails
 
@@ -438,6 +440,11 @@ def main():
     parser = argparse.ArgumentParser(
         description='Parse Nmap XML, find SSH services, check EOL via endoflife.date API.',
         formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        '--version',
+        action='version',
+        version=f'%(prog)s {__version__}'
     )
     parser.add_argument(
         'xml_file',
