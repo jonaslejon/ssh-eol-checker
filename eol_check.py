@@ -217,9 +217,15 @@ def _check_persistent_cache(cache_key):
 
 
 def _process_api_response(response, product, cycle, api_url):
-    """Process API response and extract EOL data."""
+    """
+    Process API response and extract EOL data.
+
+    Returns:
+        Dictionary with keys: is_eol (bool/None), eol_date (str/None),
+        days_since_eol (int/None)
+    """
     if response.status_code == 404:
-        return None
+        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
 
     if response.status_code != 200:
         warning_msg = (
@@ -227,16 +233,18 @@ def _process_api_response(response, product, cycle, api_url):
             f"(Status: {response.status_code}). URL: {api_url}{Style.RESET_ALL}"
         )
         print(warning_msg, file=sys.stderr)
-        return None
+        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
 
     data = response.json()
     eol_data = data.get('eol')
     today = datetime.today().date()
 
     if eol_data is None:
-        return None
+        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
+
     if isinstance(eol_data, bool) and eol_data is False:
-        return False
+        return {'is_eol': False, 'eol_date': None, 'days_since_eol': None}
+
     if isinstance(eol_data, str):
         return _parse_eol_date(eol_data, today, product, cycle, api_url)
 
@@ -246,7 +254,7 @@ def _process_api_response(response, product, cycle, api_url):
         f"URL: {api_url}{Style.RESET_ALL}"
     )
     print(warning_msg, file=sys.stderr)
-    return None
+    return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
 
 
 def _fetch_from_api(product_api_name, cycle):
@@ -303,7 +311,10 @@ def check_eol_api(product, cycle):
         cycle: The version/cycle to check (e.g., '22.04', '11')
 
     Returns:
-        True if EOL, False if supported, None if unknown/error
+        Dictionary with keys:
+        - is_eol: True if EOL, False if supported, None if unknown
+        - eol_date: EOL date string (YYYY-MM-DD) or None
+        - days_since_eol: Number of days since EOL or None
     """
     product_api_name = product.lower()
     if product_api_name not in ['ubuntu', 'debian']:
@@ -332,10 +343,22 @@ def check_eol_api(product, cycle):
 
 
 def _parse_eol_date(eol_data, today, product, cycle, api_url):
-    """Parse EOL date string and compare with today."""
+    """
+    Parse EOL date string and calculate EOL information.
+
+    Returns:
+        Dictionary with is_eol, eol_date, and days_since_eol
+    """
     try:
         eol_date = datetime.strptime(eol_data, "%Y-%m-%d").date()
-        return today > eol_date
+        is_eol = today > eol_date
+        days_since_eol = (today - eol_date).days if is_eol else None
+
+        return {
+            'is_eol': is_eol,
+            'eol_date': eol_data,  # Keep as string for display
+            'days_since_eol': days_since_eol
+        }
     except ValueError:
         warning_msg = (
             f"{Fore.YELLOW}Warning: Could not parse EOL date "
@@ -343,7 +366,7 @@ def _parse_eol_date(eol_data, today, product, cycle, api_url):
             f"URL: {api_url}{Style.RESET_ALL}"
         )
         print(warning_msg, file=sys.stderr)
-        return None
+        return {'is_eol': None, 'eol_date': None, 'days_since_eol': None}
 
 
 def guess_ubuntu_version(package):
@@ -485,10 +508,13 @@ def _format_output(host_str, os_info, banner):
 
     Args:
         host_str: Formatted host string (IP:port or hostname)
-        os_info: Dictionary with keys: distro, version, esm, is_eol
+        os_info: Dictionary with keys: distro, version, esm, is_eol, eol_date, days_since_eol
         banner: SSH banner string
     """
-    is_eol = os_info['is_eol']
+    eol_info = os_info.get('eol_info', {})
+    is_eol = eol_info.get('is_eol') if eol_info else os_info.get('is_eol')
+
+    # Determine status and color
     if is_eol is True:
         status_text = "EOL"
         status_color = Fore.RED
@@ -503,10 +529,31 @@ def _format_output(host_str, os_info, banner):
     esm_suffix = " (ESM)" if os_info['esm'] else ""
     os_version_padded = f"{os_version_text}{esm_suffix:<20}"
 
+    # Build EOL details if available
+    eol_details = ""
+    if eol_info and is_eol is True:
+        eol_date = eol_info.get('eol_date')
+        days_since = eol_info.get('days_since_eol')
+
+        if eol_date and days_since is not None:
+            years = days_since // 365
+            remaining_days = days_since % 365
+            months = remaining_days // 30
+
+            if years > 0:
+                time_str = f"{years}y {months}m" if months > 0 else f"{years}y"
+            elif months > 0:
+                time_str = f"{months}m"
+            else:
+                time_str = f"{days_since}d"
+
+            eol_details = f" (EOL: {eol_date}, {time_str} ago)"
+
     output = (
         f"{Fore.CYAN}{host_str:<45}{Style.RESET_ALL} - "
         f"{Style.BRIGHT}{os_version_padded}{Style.RESET_ALL} - "
-        f"{status_color}{status_text:<15}{Style.RESET_ALL} - "
+        f"{status_color}{status_text:<15}{Style.RESET_ALL}"
+        f"{Fore.YELLOW}{eol_details}{Style.RESET_ALL} - "
         f"{Fore.WHITE}{banner}{Style.RESET_ALL}"
     )
     print(output)
@@ -540,12 +587,12 @@ def _process_ssh_service(service_elem, port, ip_addr, hostname):
         host_str = f"{ip_addr}:{port_id}"
 
     if distro and release_version:
-        is_eol = check_eol_api(distro, release_version)
+        eol_info = check_eol_api(distro, release_version)
         os_info = {
             'distro': distro,
             'version': release_version,
             'esm': esm,
-            'is_eol': is_eol
+            'eol_info': eol_info
         }
         _format_output(host_str, os_info, banner)
     else:
