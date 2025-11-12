@@ -481,7 +481,7 @@ def _detect_os_version(banner, version_str, ostype):
     package_info = ""
 
     search_string = version_str + " " + banner
-    os_match = re.search(r'(Ubuntu|Debian)\s+([0-9a-zA-Z\.\-\+~:]+)', search_string)
+    os_match = re.search(r'(Ubuntu|Debian|Raspbian)\s+([0-9a-zA-Z\.\-\+~:]+)', search_string)
 
     if os_match:
         distro_name = os_match.group(1)
@@ -491,7 +491,7 @@ def _detect_os_version(banner, version_str, ostype):
             release_version = guess_ubuntu_version(package_info)
             if release_version and '+esm' in package_info:
                 esm = True
-        elif distro_name == 'Debian':
+        elif distro_name == 'Debian' or distro_name == 'Raspbian':
             distro = 'Debian'
             release_version = guess_debian_version(package_info)
 
